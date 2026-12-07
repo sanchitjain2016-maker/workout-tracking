@@ -1,0 +1,284 @@
+import React, {useEffect, useRef, useState} from 'react';
+import {createRoot} from 'react-dom/client';
+import {Activity, ArrowUpRight, CalendarDays, ChevronDown, ClipboardList, Dumbbell, History, LayoutGrid, LogOut, Plus, UserRound, UserRoundPlus} from 'lucide-react';
+import {Action, CloseButton, Dashboard, HistoryView, ImportPlan, Program, ProgressView, SessionDetail, Workout} from './views';
+import {byRecent, dayKey, makeExercise, uid} from './training';
+import {themes} from './themes';
+import {clientFor, cloudReady, discardDraft, finishLocal, finishRemote, forgetAccount, getRecords, localRecords, pendingAccount, putRemote, read, recordFor, rememberAccount, rememberPending, saveLocal, savedAccounts, selectedAccount, selectAccount, write} from './storage';
+import './styles.css';
+
+const nav = [[LayoutGrid, 'Dashboard'], [ClipboardList, 'Program'], [Activity, 'Progress'], [History, 'History']];
+
+function Dialog({title, close, children}) {
+  const modal = useRef(null);
+  useEffect(() => { modal.current.showModal(); }, []);
+  return <dialog ref={modal} onCancel={(event) => {event.preventDefault(); close();}} className="modal"><header><h2>{title}</h2><CloseButton onClick={close}/></header>{children}</dialog>;
+}
+
+function AuthForm({onLogin}) {
+  const [mode, setMode] = useState('login');
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState(null);
+  async function submit(event) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const email = form.get('email').trim().toLowerCase();
+    const password = form.get('password');
+    const slot = savedAccounts().find((item) => item.email.toLowerCase() === email)?.slot || uid();
+    rememberPending(slot);
+    const client = clientFor(slot);
+    const redirectTo = `${location.origin}${location.pathname}?account=${encodeURIComponent(slot)}`;
+    setBusy(true);
+    setStatus(null);
+    try {
+      if (mode === 'reset') {
+        const {error} = await client.auth.resetPasswordForEmail(email, {redirectTo: `${redirectTo}&reset=1`});
+        if (error) throw error;
+        setStatus({text: 'Check your inbox for a password reset link.'});
+        return;
+      }
+      const {data, error} = mode === 'create' ? await client.auth.signUp({email, password, options: {emailRedirectTo: redirectTo}}) : await client.auth.signInWithPassword({email, password});
+      if (error) throw error;
+      if (data.session) onLogin(slot, data.session.user);
+      else setStatus({text: 'Check your inbox to confirm your email and finish signing up.'});
+    } catch (error) { setStatus({error: true, text: error.message}); }
+    finally { setBusy(false); }
+  }
+  if (!cloudReady) return <p className="notice">Email accounts are unavailable on this deployment. Guest workouts are saved in this browser.</p>;
+  return <form onSubmit={submit}><label className="field-label">Email<input name="email" type="email" autoComplete="email" required maxLength={254}/></label>
+    {mode !== 'reset' && <label className="field-label">Password<input type="password" name="password" autoComplete={mode === 'create' ? 'new-password' : 'current-password'} minLength={8} maxLength={128} required/></label>}
+    {status && <p role="status" className={status.error ? 'error' : 'notice'}>{status.text}</p>}
+    <div className="modal-actions"><button type="button" className="text-link" disabled={busy} onClick={() => {setMode(mode === 'login' ? 'create' : 'login'); setStatus(null);}}>{mode === 'login' ? 'Create an account' : 'Back to sign in'}</button><Action disabled={busy}>{busy ? 'Please wait…' : {login: 'Sign in', create: 'Create account', reset: 'Send reset link'}[mode]}</Action></div>
+    {mode === 'login' && <button type="button" className="text-link reset-link" disabled={busy} onClick={() => {setMode('reset'); setStatus(null);}}>Forgot password?</button>}
+  </form>;
+}
+
+function ResetPassword({client, onDone}) {
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const {error: problem} = await client.auth.updateUser({password: new FormData(event.currentTarget).get('password')});
+      if (problem) throw problem;
+      onDone();
+    } catch (problem) { setError(problem.message); }
+    finally {setBusy(false);}
+  }
+  return <form onSubmit={submit}><label className="field-label">New password<input name="password" type="password" autoComplete="new-password" minLength={8} maxLength={128} required/></label>{error && <p className="error">{error}</p>}<div className="modal-actions"><Action disabled={busy}>Update password</Action></div></form>;
+}
+
+function App() {
+  const [slot, setSlot] = useState(selectedAccount);
+  const [user, setUser] = useState(null);
+  const [modal, setModal] = useState(null);
+  const [authError, setAuthError] = useState('');
+  const [ready, setReady] = useState(!cloudReady);
+  const [accounts, setAccounts] = useState(savedAccounts);
+  const client = clientFor(slot);
+
+  function login(nextSlot, nextUser) {
+    rememberAccount(nextSlot, nextUser);
+    setSlot(nextSlot);
+    setUser(nextUser);
+    setAccounts(savedAccounts());
+    setModal(null);
+  }
+
+  useEffect(() => {
+    if (!cloudReady) return;
+    const params = new URLSearchParams(location.search);
+    const linkSlot = params.get('account');
+    const recovery = params.has('reset');
+    const remembered = pendingAccount();
+    const initialSlot = /^[0-9a-f-]{36}$/i.test(linkSlot || '') ? linkSlot : selectedAccount();
+    if (linkSlot && initialSlot === linkSlot && linkSlot !== remembered) rememberPending(linkSlot);
+    const initial = clientFor(initialSlot);
+    if (!initial) {setReady(true); return;}
+    let active = true;
+    initial.auth.getSession().then(({data, error}) => {
+      if (!active) return;
+      if (data.session) {
+        login(initialSlot, data.session.user);
+        if (recovery) setModal('reset');
+      } else if (linkSlot || error) {
+        setAuthError('The email link could not be verified. Request a new link or sign in again.');
+        setModal('auth');
+      }
+      if (linkSlot) history.replaceState(null, '', location.pathname);
+      setReady(true);
+    }).catch(() => {if (active) {setAuthError('Could not restore your account. Try signing in again.'); setReady(true);}});
+    return () => {active = false;};
+  }, []);
+
+  async function switchAccount(nextSlot) {
+    setAuthError('');
+    if (!nextSlot) {
+      selectAccount(null);
+      setSlot(null);
+      setUser(null);
+      setModal(null);
+      return;
+    }
+    try {
+      const {data, error} = await clientFor(nextSlot).auth.getSession();
+      if (error || !data.session) throw error || new Error('Sign in again to reopen that account.');
+      login(nextSlot, data.session.user);
+    } catch (error) {setAuthError(error.message); setModal('auth');}
+  }
+
+  async function signOut() {
+    const {error} = await client.auth.signOut({scope: 'local'});
+    if (error) {setAuthError(error.message); return;}
+    forgetAccount(slot);
+    setAccounts(savedAccounts());
+    switchAccount(null);
+  }
+
+  if (!ready) return <main className="loading"><img src="/mark.svg" alt=""/> Loading Repform…</main>;
+  return <><TrainingApp key={user?.id || 'guest'} user={user} client={user ? client : null} onAccount={() => {setAuthError(''); setModal('accounts');}}/>
+    {modal === 'accounts' && <Dialog title="Accounts" close={() => setModal(null)}><p className="modal-intro">Switch between accounts saved on this device.</p>
+      <div className="item-list"><button className="list-item" onClick={() => switchAccount(null)}><span className="tile"><UserRound size={17}/></span><span className="grow"><strong>Guest workspace</strong><small>Saved on this device</small></span>{!user && <span className="accent">Active</span>}</button>
+        {accounts.map((account) => <button className="list-item" key={account.slot} onClick={() => switchAccount(account.slot)}><span className="tile"><UserRound size={17}/></span><span className="grow"><strong>{account.email}</strong></span>{user && slot === account.slot && <span className="accent">Active</span>}</button>)}</div>
+      {authError && <p className="error" role="alert">{authError}</p>}
+      <div className="modal-actions">{user && <Action variant="secondary" icon={LogOut} onClick={signOut}>Sign out</Action>}<Action icon={UserRoundPlus} onClick={() => setModal('auth')}>{user || accounts.length ? 'Add account' : 'Sign in with email'}</Action></div>
+    </Dialog>}
+    {modal === 'auth' && <Dialog title="Email account" close={() => setModal(null)}>{authError && <p className="notice">{authError}</p>}<AuthForm onLogin={login}/></Dialog>}
+    {modal === 'reset' && <Dialog title="Reset password" close={() => setModal(null)}><ResetPassword client={client} onDone={() => setModal(null)}/></Dialog>}
+  </>;
+}
+
+function TrainingApp({user, client, onAccount}) {
+  const userId = user?.id;
+  const unitKey = `repform.unit.${userId || 'guest'}`;
+  const themeKey = `repform.theme.${userId || 'guest'}`;
+  const [unit, setUnit] = useState(() => read(unitKey, 'kg'));
+  const [theme, setTheme] = useState(() => read(themeKey, 'toji') === 'maki' ? 'maki' : 'toji');
+  const [page, setPage] = useState('Dashboard');
+  const [modal, setModal] = useState(null);
+  const [records, setRecords] = useState(() => localRecords(userId));
+  const [loading, setLoading] = useState(Boolean(client));
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState(null);
+  const [reload, setReload] = useState(0);
+  const queue = useRef(Promise.resolve());
+  const draft = records['active-draft']?.payload;
+  const sessions = Object.values(records).filter((record) => record.kind === 'session').map((record) => record.payload).sort(byRecent);
+  const plans = Object.values(records).filter((record) => record.kind === 'plan').map((record) => record.payload).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  useEffect(() => {
+    if (!client) return;
+    let active = true;
+    setLoading(true);
+    getRecords(client, userId).then((result) => {if (active) {setRecords(result); setStatus(null);}})
+      .catch(() => {if (active) setStatus({text: 'Could not sync your training history.', retry: true});})
+      .finally(() => {if (active) setLoading(false);});
+    return () => {active = false;};
+  }, [client, userId, reload]);
+
+  function go(next) {setPage(next); window.scrollTo(0, 0);}
+  function close() {if (!busy) setModal(null);}
+
+  function updateDraft(value) {
+    const record = recordFor('draft', value);
+    try {
+      saveLocal(userId, record);
+      setRecords((all) => ({...all, [record.id]: record}));
+    } catch {setStatus({text: 'This browser could not save your draft. Check available storage.'}); return;}
+    queue.current = queue.current.catch(() => {}).then(() => putRemote(client, userId, record));
+    queue.current.catch(() => setStatus({text: 'Your draft is saved on this device. Cloud sync will retry on the next change.'}));
+  }
+
+  function start(day) {
+    if (draft) {setModal(null); go('Workout'); return;}
+    const name = day.name.trim();
+    if (!name) return;
+    updateDraft({id: uid(), name, date: dayKey(), unit, exercises: day.exercises.map((spec) => makeExercise(spec, sessions, unit))});
+    setModal(null);
+    go('Workout');
+  }
+
+  function newWorkout() {
+    if (draft) go('Workout');
+    else setModal({type: 'start'});
+  }
+
+  async function savePlan(plan) {
+    const record = recordFor('plan', {...plan, name: plan.name.trim()});
+    setBusy(true);
+    try {
+      await putRemote(client, userId, record);
+      saveLocal(userId, record);
+      setRecords((all) => ({...all, [record.id]: record}));
+      setModal(null);
+      go('Program');
+      setStatus({text: 'Program saved.', positive: true});
+    } catch (error) {setStatus({text: error.message || 'Could not save the program.', inDialog: true});}
+    finally {setBusy(false);}
+  }
+
+  async function finish() {
+    const exercises = draft.exercises.flatMap((item) => {
+      const entries = item.skipped ? [] : item.entries.filter((set) => set.done).map((set) => ({id: set.id, weight: Number(set.weight), reps: Number(set.reps)}));
+      return entries.length || item.skipped ? [{...item, entries}] : [];
+    });
+    if (!exercises.some((item) => item.entries.length)) return;
+    const record = recordFor('session', {...draft, exercises, finishedAt: new Date().toISOString()});
+    setBusy(true);
+    try {
+      await queue.current.catch(() => {});
+      await finishRemote(client, record);
+      finishLocal(userId, record);
+      setRecords((all) => {const next = {...all, [record.id]: record}; delete next['active-draft']; return next;});
+      go('History');
+      setStatus({text: 'Workout saved.', positive: true});
+    } catch (error) {setStatus({text: error.message || 'Could not finish your workout. Your draft is still available.'});}
+    finally {setBusy(false);}
+  }
+
+  async function discard() {
+    setBusy(true);
+    try {
+      await queue.current.catch(() => {});
+      await discardDraft(client, userId, draft.id);
+      setRecords((all) => {const next = {...all}; delete next['active-draft']; return next;});
+      setModal(null);
+      go('Dashboard');
+      setStatus(null);
+    } catch (error) {setStatus({text: error.message || 'Could not discard the workout.', inDialog: true});}
+    finally {setBusy(false);}
+  }
+
+  const onImport = () => {setStatus(null); setModal({type: 'import'});};
+  const onOpen = (session) => setModal({type: 'session', session});
+  const accountLabel = user?.email?.split('@')[0] || 'Guest';
+  return <div className="shell" data-theme={theme}>
+    <aside className="sidebar"><button className="brand" onClick={() => go('Dashboard')}><img src="/mark.svg" alt=""/><span>repform<span>.</span><small>STRENGTH LOG</small></span></button><nav aria-label="Main navigation">{nav.map(([Icon, label]) => <button key={label} aria-current={page === label ? 'page' : undefined} onClick={() => go(label)}><Icon size={19}/><span>{label}</span></button>)}</nav><button className="side-account" onClick={onAccount}><span className="avatar"><UserRound size={17}/></span><span className="grow"><strong>{accountLabel}</strong><small>{user ? 'Your workspace' : 'Local workspace'}</small></span><ChevronDown size={16}/></button></aside>
+    <div className="main-shell"><header className="topbar"><span className="breadcrumb"><CalendarDays size={16}/> <span>{page === 'Workout' ? 'Active workout' : page}</span></span><button className="mobile-brand brand" onClick={() => go('Dashboard')}><img src="/mark.svg" alt=""/>repform<span>.</span></button><div className="top-actions"><button className="theme-toggle" onClick={() => setModal({type: 'theme'})} aria-label="Change character theme"><span className="status-dot"/>{themes[theme].name}<ChevronDown size={13}/></button><label className="unit-toggle"><span className="sr-only">Weight unit</span><select value={unit} onChange={(event) => {setUnit(event.target.value); write(unitKey, event.target.value);}}><option value="kg">KG</option><option value="lb">LB</option></select></label><button className="avatar top-account" onClick={onAccount} aria-label="Manage accounts"><UserRound size={17}/></button></div></header>
+    <main className="content" id="main">
+      {status && !status.inDialog && <div role="status" className={`notice status ${status.positive ? 'positive' : ''}`}><span>{status.text}</span>{status.retry ? <button className="text-link" onClick={() => setReload((count) => count + 1)}>Retry</button> : <button className="text-link" onClick={() => setStatus(null)}>Dismiss</button>}</div>}
+      {loading ? <p className="notice">Loading your training history…</p> : <>
+        {page === 'Dashboard' && <Dashboard {...{sessions, plans, draft, unit, onImport, onOpen}} character={themes[theme]} onNew={newWorkout} onPage={go}/>}
+        {page === 'Program' && <Program plans={plans} onImport={onImport} onStart={start}/>}
+        {page === 'Workout' && draft && <Workout key={draft.id} {...{draft, sessions, busy}} onUpdate={updateDraft} onFinish={finish} onBack={() => go('Dashboard')} onAdd={() => setModal({type: 'exercise'})} onDiscard={() => setModal({type: 'discard'})}/>}
+        {page === 'History' && <HistoryView {...{sessions, unit, onOpen}} onNew={newWorkout}/>}
+        {page === 'Progress' && <ProgressView {...{sessions, unit}}/>}
+      </>}
+    </main></div>
+    {modal?.type === 'discard' && <Dialog title="Discard this workout?" close={close}><p className="modal-intro">The active draft and any sets logged in it will be deleted.</p>{status?.inDialog && <p className="error" role="alert">{status.text}</p>}<div className="modal-actions"><Action variant="secondary" onClick={close} disabled={busy}>Keep workout</Action><Action onClick={discard} disabled={busy}>Discard workout</Action></div></Dialog>}
+    {modal?.type === 'theme' && <Dialog title="Character theme" close={close}><p className="modal-intro">Choose a gender preset for this workspace. You can switch it anytime.</p><div className="theme-options">{Object.entries(themes).map(([id, option]) => <div className="theme-option" key={id}><button aria-pressed={theme === id} onClick={() => {setTheme(id); write(themeKey, id); close();}}><div className="theme-portrait"><img src={option.image} alt="" referrerPolicy="no-referrer"/></div><strong>{option.character}</strong><span>{option.gender}{theme === id ? ' · Active' : ''}</span></button><a href={option.source} target="_blank" rel="noreferrer">Pinterest <ArrowUpRight size={13}/></a></div>)}</div></Dialog>}
+    {modal?.type === 'start' && <Dialog title="Start a workout" close={close}><form onSubmit={(event) => {event.preventDefault(); start({name: new FormData(event.currentTarget).get('name'), exercises: []});}}><label className="field-label">Workout name<input name="name" defaultValue="Strength workout" maxLength={80} required/></label><div className="modal-actions"><Action type="button" variant="secondary" icon={ClipboardList} onClick={() => {close(); go('Program');}}>Use a program</Action><Action icon={Dumbbell}>Start workout</Action></div></form></Dialog>}
+    {modal?.type === 'exercise' && <Dialog title="Add exercise" close={close}><form onSubmit={(event) => {
+      event.preventDefault();
+      const fields = new FormData(event.currentTarget);
+      const name = fields.get('name').trim();
+      if (!name) return;
+      updateDraft({...draft, exercises: [...draft.exercises, makeExercise({id: uid(), name, sets: Number(fields.get('sets')), reps: String(fields.get('reps'))}, sessions, draft.unit)]});
+      close();
+    }}><label className="field-label">Exercise name<input name="name" list="known-lifts" maxLength={100} required placeholder="e.g. Bench press"/></label><datalist id="known-lifts">{[...new Set(sessions.flatMap((session) => session.exercises.map((item) => item.name)))].map((name) => <option key={name} value={name}/>)}</datalist><div className="field-row"><label className="field-label">Sets<input name="sets" type="number" min="1" max="50" defaultValue="3" required/></label><label className="field-label">Target reps<input name="reps" type="number" min="1" max="999" defaultValue="8" required/></label></div><div className="modal-actions"><Action icon={Plus}>Add exercise</Action></div></form></Dialog>}
+    {modal?.type === 'import' && <Dialog title="Import workout plan" close={close}>{status?.inDialog && <p className="error" role="alert">{status.text}</p>}<ImportPlan onSave={savePlan} onClose={close} busy={busy}/></Dialog>}
+    {modal?.type === 'session' && <Dialog title={modal.session.name} close={close}><SessionDetail session={modal.session}/></Dialog>}
+  </div>;
+}
+
+createRoot(document.getElementById('root')).render(<App/>);
