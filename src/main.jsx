@@ -89,9 +89,11 @@ function App() {
   useEffect(() => {
     if (!cloudReady) return;
     const params = new URLSearchParams(location.search);
-    const linkSlot = params.get('account');
-    const recovery = params.has('reset');
     const remembered = pendingAccount();
+    const hash = new URLSearchParams(location.hash.slice(1));
+    const isAuthLink = hash.has('access_token') || hash.has('error_code');
+    const linkSlot = params.get('account') || (isAuthLink ? remembered || uid() : null);
+    const recovery = params.has('reset') || hash.get('type') === 'recovery';
     const initialSlot = /^[0-9a-f-]{36}$/i.test(linkSlot || '') ? linkSlot : selectedAccount();
     if (linkSlot && initialSlot === linkSlot && linkSlot !== remembered) rememberPending(linkSlot);
     const initial = clientFor(initialSlot);
