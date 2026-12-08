@@ -74,6 +74,32 @@ export async function putRemote(client, userId, record) {
   if (error) throw error;
 }
 
+export async function renamePlanRecord(client, userId, record) {
+  if (client) {
+    const {data, error} = await client.from('training_records').update({payload: record.payload, updated_at: record.updated_at})
+      .eq('owner', userId).eq('id', record.id).eq('kind', 'plan').select('id').maybeSingle();
+    if (error) throw error;
+    if (!data) return false;
+    try {saveLocal(userId, record);} catch { /* The server already saved the change. */ }
+  } else {
+    if (localRecords(userId)[record.id]?.kind !== 'plan') return false;
+    saveLocal(userId, record);
+  }
+  return true;
+}
+
+export async function deletePlanRecord(client, userId, planId) {
+  if (client) {
+    const {error} = await client.from('training_records').delete().eq('owner', userId).eq('id', planId).eq('kind', 'plan');
+    if (error) throw error;
+  }
+  const records = localRecords(userId);
+  if (records[planId]?.kind !== 'plan') return;
+  delete records[planId];
+  try {write(localKey(userId), records);}
+  catch (error) {if (!client) throw error;}
+}
+
 export async function finishRemote(client, record) {
   if (!client) return;
   const {error} = await client.rpc('finish_training_session', {session_id: record.id, session_payload: record.payload});

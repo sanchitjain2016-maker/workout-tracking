@@ -1,10 +1,10 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Activity, ArrowUpRight, CalendarDays, ChevronDown, ClipboardList, Dumbbell, History, LayoutGrid, LogOut, Plus, UserRoundPlus} from 'lucide-react';
+import {Activity, ArrowUpRight, CalendarDays, ChevronDown, ClipboardList, Dumbbell, History, LayoutGrid, LogOut, Plus, Trash2, UserRoundPlus} from 'lucide-react';
 import {Action, CloseButton, Dashboard, HistoryView, ImportPlan, Program, ProgressView, SessionDetail, Workout} from './views';
 import {byRecent, dayKey, enteredSet, latestExercise, makeExercise, prepareWorkout, uid} from './training';
 import {applyThemeIcon, themeId, themeStorageKey, themes} from './themes';
-import {clientFor, cloudReady, discardDraft, finishLocal, finishRemote, forgetAccount, getRecords, localRecords, pendingAccount, putRemote, read, recordFor, rememberAccount, rememberPending, saveLocal, savedAccounts, selectedAccount, selectAccount, write} from './storage';
+import {clientFor, cloudReady, deletePlanRecord, discardDraft, finishLocal, finishRemote, forgetAccount, getRecords, localRecords, pendingAccount, putRemote, read, recordFor, rememberAccount, rememberPending, renamePlanRecord, saveLocal, savedAccounts, selectedAccount, selectAccount, write} from './storage';
 import './styles.css';
 
 const nav = [[LayoutGrid, 'Dashboard'], [ClipboardList, 'Program'], [Activity, 'Progress'], [History, 'History']];
@@ -169,6 +169,7 @@ function TrainingApp({user, client, onAccount}) {
   const [theme, setTheme] = useState(() => workspaceTheme(userId, user?.user_metadata?.repform_theme));
   useEffect(() => { applyThemeIcon(themes[theme]); }, [theme]);
   const [page, setPage] = useState('Dashboard');
+  const [focusedPlan, setFocusedPlan] = useState(null);
   const [modal, setModal] = useState(null);
   const [records, setRecords] = useState(() => localRecords(userId));
   const [loading, setLoading] = useState(Boolean(client));
@@ -204,7 +205,7 @@ function TrainingApp({user, client, onAccount}) {
   }
 
   function start(day) {
-    if (draft) {setModal(null); go('Workout'); return;}
+    if (draft) {setModal({type: 'resume-workout', day}); return;}
     const name = day.name.trim();
     if (!name) return;
     if (!updateDraft({id: uid(), name, date: dayKey(), unit, notes: day.notes, exercises: day.exercises.map((spec) => makeExercise(spec, sessions, unit))})) return;
@@ -228,6 +229,55 @@ function TrainingApp({user, client, onAccount}) {
       go('Program');
       setStatus({text: 'Program saved.', positive: true});
     } catch (error) {setStatus({text: error.message || 'Could not save the program.', inDialog: true});}
+    finally {setBusy(false);}
+  }
+
+  function showPlanAction(type, plan) {
+    setStatus(null);
+    setModal({type, plan});
+  }
+
+  function openSavedPlan(plan) {
+    setModal(null);
+    setStatus(null);
+    setFocusedPlan(plan.id);
+    go('Program');
+  }
+
+  function forgetPlan(planId) {
+    setRecords((all) => {
+      const next = {...all};
+      delete next[planId];
+      return next;
+    });
+  }
+
+  async function renamePlan(event, plan) {
+    event.preventDefault();
+    const name = new FormData(event.currentTarget).get('name').trim();
+    if (!name) {setStatus({text: 'Enter a name for this program.', inDialog: true}); return;}
+    if (name === plan.name) {close(); return;}
+    const record = recordFor('plan', {...plan, name});
+    setBusy(true);
+    try {
+      const found = await renamePlanRecord(client, userId, record);
+      if (found) setRecords((all) => ({...all, [record.id]: record}));
+      else forgetPlan(plan.id);
+      setModal(null);
+      setStatus(found ? {text: 'Program renamed.', positive: true} : {text: 'This program was already removed.'});
+    } catch {setStatus({text: 'Could not rename the program. Try again.', inDialog: true});}
+    finally {setBusy(false);}
+  }
+
+  async function deletePlan(plan) {
+    setBusy(true);
+    try {
+      await deletePlanRecord(client, userId, plan.id);
+      forgetPlan(plan.id);
+      setFocusedPlan(null);
+      setModal(null);
+      setStatus({text: 'Program deleted.', positive: true});
+    } catch {setStatus({text: 'Could not delete the program. Try again.', inDialog: true});}
     finally {setBusy(false);}
   }
 
@@ -278,7 +328,7 @@ function TrainingApp({user, client, onAccount}) {
     finally {setBusy(false);}
   }
 
-  const onImport = () => {setStatus(null); setModal({type: 'import'});};
+  const onImport = () => {setStatus(null); setFocusedPlan(null); setModal({type: 'import'});};
   const onOpen = (session) => setModal({type: 'session', session});
   const accountLabel = user?.email?.split('@')[0] || 'Guest';
   return <div className="shell" data-theme={theme}>
@@ -288,7 +338,7 @@ function TrainingApp({user, client, onAccount}) {
       {status && !status.inDialog && <div role="status" className={`notice status ${status.positive ? 'positive' : ''}`}><span>{status.text}</span>{status.retry ? <button className="text-link" onClick={() => setReload((count) => count + 1)}>Retry</button> : <button className="text-link" onClick={() => setStatus(null)}>Dismiss</button>}</div>}
       {loading ? <p className="notice">Loading your training history…</p> : <>
         {page === 'Dashboard' && <Dashboard {...{sessions, plans, draft, unit, onImport, onOpen}} character={themes[theme]} onNew={newWorkout} onPage={go}/>}
-        {page === 'Program' && <Program plans={plans} onImport={onImport} onStart={start}/>}
+        {page === 'Program' && <Program plans={plans} onImport={onImport} onStart={start} focusId={focusedPlan} onRename={(plan) => showPlanAction('rename-plan', plan)} onDelete={(plan) => showPlanAction('delete-plan', plan)}/>}
         {page === 'Workout' && draft && <Workout key={draft.id} {...{draft, sessions, busy}} onUpdate={updateDraft} onFinish={finish} onRemove={requestRemove} onBack={() => go('Dashboard')} onAdd={() => setModal({type: 'exercise'})} onDiscard={() => setModal({type: 'discard'})}/>}
         {page === 'History' && <HistoryView {...{sessions, unit, onOpen}} onNew={newWorkout}/>}
         {page === 'Progress' && <ProgressView {...{sessions, unit}}/>}
@@ -306,7 +356,23 @@ function TrainingApp({user, client, onAccount}) {
       updateDraft({...draft, exercises: [...draft.exercises, makeExercise({id: uid(), name, sets: Number(fields.get('sets')), reps: String(fields.get('reps'))}, sessions, draft.unit)]});
       close();
     }}><label className="field-label">Exercise name<input name="name" list="known-lifts" maxLength={100} required placeholder="e.g. Bench press"/></label><datalist id="known-lifts">{[...new Set(sessions.flatMap((session) => session.exercises.map((item) => item.name)))].map((name) => <option key={name} value={name}/>)}</datalist><div className="field-row"><label className="field-label">Sets<input name="sets" type="number" min="1" max="50" defaultValue="3" required/></label><label className="field-label">Target reps<input name="reps" type="number" min="1" max="999" defaultValue="8" required/></label></div><div className="modal-actions"><Action icon={Plus}>Add exercise</Action></div></form></Dialog>}
-    {modal?.type === 'import' && <Dialog title="Import workout plan" close={close}>{status?.inDialog && <p className="error" role="alert">{status.text}</p>}<ImportPlan onSave={savePlan} onClose={close} busy={busy}/></Dialog>}
+    {modal?.type === 'import' && <Dialog title="Import workout plan" close={close}>{status?.inDialog && <p className="error" role="alert">{status.text}</p>}<ImportPlan plans={plans} onSave={savePlan} onUseExisting={openSavedPlan} onClose={close} busy={busy}/></Dialog>}
+    {modal?.type === 'rename-plan' && <Dialog title="Rename program" close={close}>
+      <form onSubmit={(event) => renamePlan(event, modal.plan)}>
+        <label className="field-label">Program name<input autoFocus name="name" maxLength={100} required defaultValue={modal.plan.name} disabled={busy}/></label>
+        {status?.inDialog && <p className="error" role="alert">{status.text}</p>}
+        <div className="modal-actions"><Action type="button" variant="secondary" onClick={close} disabled={busy}>Cancel</Action><Action disabled={busy}>{busy ? 'Saving…' : 'Save name'}</Action></div>
+      </form>
+    </Dialog>}
+    {modal?.type === 'delete-plan' && <Dialog title="Delete program?" close={close}>
+      <p className="modal-intro">Remove “{modal.plan.name}” from your saved programs.</p>
+      {status?.inDialog && <p className="error" role="alert">{status.text}</p>}
+      <div className="modal-actions"><Action autoFocus variant="secondary" onClick={close} disabled={busy}>Cancel</Action><Action variant="danger" icon={Trash2} onClick={() => deletePlan(modal.plan)} disabled={busy}>{busy ? 'Deleting…' : 'Delete program'}</Action></div>
+    </Dialog>}
+    {modal?.type === 'resume-workout' && <Dialog title="Workout in progress" close={close}>
+      <p className="modal-intro">Finish or discard “{draft.name}” before starting “{modal.day.name}”.</p>
+      <div className="modal-actions"><Action variant="secondary" onClick={close}>Cancel</Action><Action onClick={() => {close(); go('Workout');}}>Resume current workout</Action></div>
+    </Dialog>}
     {modal?.type === 'session' && <Dialog title={modal.session.name} close={close}><SessionDetail session={modal.session}/></Dialog>}
   </div>;
 }

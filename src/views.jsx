@@ -1,6 +1,6 @@
-import React, {useState} from 'react';
-import {Activity, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, CalendarDays, Check, ChevronDown, ClipboardList, Copy, Dumbbell, History, Plus, SkipForward, Target, Trash2, TrendingUp, Upload, X} from 'lucide-react';
-import {byRecent, dayKey, displayWeight, enteredSet, example, format, importPrompt, latestExercise, liftHistory, logVolume, nameKey, parsePlan, readableDate, repTargetText, setKg, setTargetText, uid, validSet} from './training';
+import React, {useEffect, useState} from 'react';
+import {Activity, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, CalendarDays, Check, ChevronDown, ClipboardList, Copy, Dumbbell, History, Pencil, Plus, SkipForward, Target, Trash2, TrendingUp, Upload, X} from 'lucide-react';
+import {byRecent, dayKey, displayWeight, enteredSet, example, format, importPrompt, latestExercise, liftHistory, logVolume, matchingPlan, nameKey, parsePlan, readableDate, repTargetText, setKg, setTargetText, uid, validSet} from './training';
 import {fileTypes, readPlanFile} from './plan-files';
 
 export function Action({children, icon: Icon, variant = 'primary', className = '', ...props}) {
@@ -57,20 +57,36 @@ function ExercisePreview({item}) {
   return <div className="exercise-preview"><div><span>{item.name}</span>{item.notes && <p>{item.notes}</p>}</div><span>{setTargetText(item)} × {repTargetText(item)}</span></div>;
 }
 
-export function Program({plans, onImport, onStart}) {
+const addedAt = new Intl.DateTimeFormat(undefined, {month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit'});
+
+export function Program({plans, onImport, onStart, onRename, onDelete, focusId}) {
+  useEffect(() => {
+    if (!focusId) return;
+    const heading = document.getElementById(`program-${focusId}`);
+    heading?.focus();
+  }, [focusId]);
+
   return <><div className="page-head"><div><h1>Programs</h1><p>Import your plan and turn each training day into a workout.</p></div><Action icon={Upload} onClick={onImport}>Import plan</Action></div>
     {!plans.length && <section className="panel"><Empty icon={ClipboardList} title="No programs yet" text="Paste a plan from ChatGPT or upload a saved plan."><Action icon={Upload} onClick={onImport}>Import a plan</Action></Empty></section>}
-    {plans.map((plan) => <section className="panel program-card" key={plan.id}><div className="section-title"><h2>{plan.name}</h2><span className="muted">{plan.days.length} training {plan.days.length === 1 ? 'day' : 'days'}</span></div><PlanNotes lines={plan.notes} label="Program notes"/>{plan.days.map((day) => <details className="program-day" key={day.id}><summary><span className="tile"><Dumbbell size={18}/></span><span className="grow"><strong>{day.name}</strong><small>{day.exercises.length} exercises</small></span><ChevronDown size={17}/></summary><div className="day-inner">{day.exercises.map((item) => <ExercisePreview key={item.id} item={item}/>)}<PlanNotes lines={day.notes} label="Session notes and warm-up"/><Action onClick={() => onStart(day)}>Start this workout <ArrowRight size={17}/></Action></div></details>)}</section>)}
+    {plans.map((plan) => <section className="panel program-card" key={plan.id} aria-labelledby={`program-${plan.id}`}>
+      <div className="section-title program-head">
+        <div><h2 id={`program-${plan.id}`} tabIndex={-1}>{plan.name}</h2><p className="muted">{plan.days.length} training {plan.days.length === 1 ? 'day' : 'days'} · Added <time dateTime={plan.createdAt}>{addedAt.format(new Date(plan.createdAt))}</time></p></div>
+        <div className="program-actions"><Action variant="secondary" icon={Pencil} aria-label={`Rename ${plan.name}`} onClick={() => onRename(plan)}>Rename</Action><Action variant="secondary remove-program" icon={Trash2} aria-label={`Delete ${plan.name}`} onClick={() => onDelete(plan)}>Delete</Action></div>
+      </div>
+      <PlanNotes lines={plan.notes} label="Program notes"/>
+      {plan.days.map((day) => <details className="program-day" key={day.id}><summary><span className="tile"><Dumbbell size={18}/></span><span className="grow"><strong>{day.name}</strong><small>{day.exercises.length} exercises</small></span><ChevronDown size={17}/></summary><div className="day-inner">{day.exercises.map((item) => <ExercisePreview key={item.id} item={item}/>)}<PlanNotes lines={day.notes} label="Session notes and warm-up"/><Action onClick={() => onStart(day)}>Start this workout <ArrowRight size={17}/></Action></div></details>)}
+    </section>)}
   </>;
 }
 
-export function ImportPlan({onSave, onClose, busy}) {
+export function ImportPlan({plans, onSave, onUseExisting, onClose, busy}) {
   const [source, setSource] = useState('');
   const [fileName, setFileName] = useState('');
   const [preview, setPreview] = useState(null);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const [reading, setReading] = useState(false);
+  const duplicate = preview ? matchingPlan(plans, preview.plan) : null;
   async function loadFile(file) {
     if (!file) return;
     setError('');
@@ -92,7 +108,12 @@ export function ImportPlan({onSave, onClose, busy}) {
     <PlanNotes lines={preview.plan.notes} label="Program notes"/>
     <div className="import-preview">{preview.plan.days.map((day) => <details key={day.id} className="program-day" open={preview.plan.days.length === 1}><summary><span className="grow"><strong>{day.name}</strong><small>{day.exercises.length} exercises</small></span><ChevronDown size={16}/></summary><div className="day-inner">{day.exercises.map((item) => <ExercisePreview key={item.id} item={item}/>)}<PlanNotes lines={day.notes} label="Session notes and warm-up"/></div></details>)}</div>
     {!!preview.warnings.length && <details className="notice"><summary>{preview.warnings.length} lines excluded from the import</summary><ul>{preview.warnings.map((line, index) => <li key={index}>{line}</li>)}</ul></details>}
-    <div className="modal-actions"><Action type="button" variant="secondary" onClick={() => setPreview(null)}>Back to text</Action><Action disabled={busy || !preview.plan.name.trim()} icon={Check}>Save program</Action></div>
+    {duplicate && <p className="notice" role="status">This import matches “{duplicate.name}” in your saved programs.</p>}
+    <div className="modal-actions">
+      <Action type="button" variant="secondary" disabled={busy} onClick={() => setPreview(null)}>Back to text</Action>
+      {duplicate && <Action type="button" icon={ArrowRight} disabled={busy} onClick={() => onUseExisting(duplicate)}>Open saved program</Action>}
+      <Action variant={duplicate ? 'secondary' : 'primary'} disabled={busy || !preview.plan.name.trim()} icon={Check}>{duplicate ? 'Save a copy' : 'Save program'}</Action>
+    </div>
   </form>;
   return <form onSubmit={createPreview}>
     <p className="modal-intro">Upload or paste your ChatGPT workout. Review the exercises and set targets before saving.</p>

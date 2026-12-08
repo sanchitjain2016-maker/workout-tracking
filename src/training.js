@@ -49,6 +49,19 @@ const colonNumbers = /^(.*?)[\s:–—-]+(\d{1,2}(?:\s*[-–—]\s*\d{1,2})?)\s*
 export const setTargetText = (item) => item.maxSets ? `${item.sets}–${item.maxSets}` : String(item.sets);
 export const repTargetText = (item) => `${item.reps}${item.repSide ? ` / ${item.repSide}` : ''}`;
 
+export function matchingPlan(plans, incoming) {
+  const normalize = (value) => (value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const notes = (lines = []) => lines.map(normalize).filter(Boolean);
+  const signature = (plan) => JSON.stringify([
+    notes(plan.notes),
+    plan.days.map((day) => [normalize(day.name), notes(day.notes), day.exercises.map((item) => [
+      normalize(item.name), item.sets, item.maxSets ?? item.sets, normalize(item.reps), normalize(item.repSide), normalize(item.notes),
+    ])]),
+  ]);
+  const target = signature(incoming);
+  return plans.find((plan) => signature(plan) === target);
+}
+
 export function validSet(set) {
   return String(set.weight ?? '').trim() !== '' && Number.isFinite(Number(set.weight)) && Number(set.weight) >= 0 && Number(set.weight) <= 10000
     && /^\d{1,3}$/.test(set.reps) && Number(set.reps) > 0;
