@@ -1,6 +1,6 @@
 import React, {useState} from 'react';
-import {Activity, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, CalendarDays, Check, ChevronDown, ClipboardList, Copy, Dumbbell, History, Plus, SkipForward, Target, TrendingUp, Upload, X} from 'lucide-react';
-import {byRecent, dayKey, displayWeight, example, format, importPrompt, latestExercise, liftHistory, logVolume, nameKey, parsePlan, readableDate, setKg, uid} from './training';
+import {Activity, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, CalendarDays, Check, ChevronDown, ClipboardList, Copy, Dumbbell, History, Plus, SkipForward, Target, Trash2, TrendingUp, Upload, X} from 'lucide-react';
+import {byRecent, dayKey, displayWeight, enteredSet, example, format, importPrompt, latestExercise, liftHistory, logVolume, nameKey, parsePlan, readableDate, repTargetText, setKg, setTargetText, uid, validSet} from './training';
 import {fileTypes, readPlanFile} from './plan-files';
 
 export function Action({children, icon: Icon, variant = 'primary', className = '', ...props}) {
@@ -48,10 +48,19 @@ export function Dashboard({sessions, plans, draft, unit, character, onNew, onImp
   </>;
 }
 
+function PlanNotes({lines, label}) {
+  if (!lines?.length) return null;
+  return <details className="notice plan-notes"><summary>{label}</summary>{lines.map((line, index) => line && <p key={index}>{line}</p>)}</details>;
+}
+
+function ExercisePreview({item}) {
+  return <div className="exercise-preview"><div><span>{item.name}</span>{item.notes && <p>{item.notes}</p>}</div><span>{setTargetText(item)} × {repTargetText(item)}</span></div>;
+}
+
 export function Program({plans, onImport, onStart}) {
   return <><div className="page-head"><div><h1>Programs</h1><p>Import your plan and turn each training day into a workout.</p></div><Action icon={Upload} onClick={onImport}>Import plan</Action></div>
     {!plans.length && <section className="panel"><Empty icon={ClipboardList} title="No programs yet" text="Paste a plan from ChatGPT or upload a saved plan."><Action icon={Upload} onClick={onImport}>Import a plan</Action></Empty></section>}
-    {plans.map((plan) => <section className="panel program-card" key={plan.id}><div className="section-title"><h2>{plan.name}</h2><span className="muted">{plan.days.length} training {plan.days.length === 1 ? 'day' : 'days'}</span></div>{plan.days.map((day) => <details className="program-day" key={day.id}><summary><span className="tile"><Dumbbell size={18}/></span><span className="grow"><strong>{day.name}</strong><small>{day.exercises.length} exercises</small></span><ChevronDown size={17}/></summary><div className="day-inner">{day.exercises.map((exercise) => <div className="exercise-preview" key={exercise.id}><span>{exercise.name}</span><span>{exercise.sets} × {exercise.reps}</span></div>)}<Action onClick={() => onStart(day)}>Start this workout <ArrowRight size={17}/></Action></div></details>)}</section>)}
+    {plans.map((plan) => <section className="panel program-card" key={plan.id}><div className="section-title"><h2>{plan.name}</h2><span className="muted">{plan.days.length} training {plan.days.length === 1 ? 'day' : 'days'}</span></div><PlanNotes lines={plan.notes} label="Program notes"/>{plan.days.map((day) => <details className="program-day" key={day.id}><summary><span className="tile"><Dumbbell size={18}/></span><span className="grow"><strong>{day.name}</strong><small>{day.exercises.length} exercises</small></span><ChevronDown size={17}/></summary><div className="day-inner">{day.exercises.map((item) => <ExercisePreview key={item.id} item={item}/>)}<PlanNotes lines={day.notes} label="Session notes and warm-up"/><Action onClick={() => onStart(day)}>Start this workout <ArrowRight size={17}/></Action></div></details>)}</section>)}
   </>;
 }
 
@@ -79,7 +88,9 @@ export function ImportPlan({onSave, onClose, busy}) {
   }
   if (preview) return <form onSubmit={(event) => {event.preventDefault(); onSave(preview.plan);}}>
     <label className="field-label">Program name<input value={preview.plan.name} maxLength={100} required onChange={(event) => setPreview({...preview, plan: {...preview.plan, name: event.target.value}})}/></label>
-    <div className="import-preview">{preview.plan.days.map((day) => <details key={day.id} className="program-day" open={preview.plan.days.length === 1}><summary><span className="grow"><strong>{day.name}</strong><small>{day.exercises.length} exercises</small></span><ChevronDown size={16}/></summary><div className="day-inner">{day.exercises.map((item) => <div className="exercise-preview" key={item.id}><span>{item.name}</span><span>{item.sets} × {item.reps}</span></div>)}</div></details>)}</div>
+    <p className="modal-intro import-count">{preview.plan.days.length} training {preview.plan.days.length === 1 ? 'day' : 'days'} · {preview.plan.days.reduce((sum, day) => sum + day.exercises.length, 0)} exercises</p>
+    <PlanNotes lines={preview.plan.notes} label="Program notes"/>
+    <div className="import-preview">{preview.plan.days.map((day) => <details key={day.id} className="program-day" open={preview.plan.days.length === 1}><summary><span className="grow"><strong>{day.name}</strong><small>{day.exercises.length} exercises</small></span><ChevronDown size={16}/></summary><div className="day-inner">{day.exercises.map((item) => <ExercisePreview key={item.id} item={item}/>)}<PlanNotes lines={day.notes} label="Session notes and warm-up"/></div></details>)}</div>
     {!!preview.warnings.length && <details className="notice"><summary>{preview.warnings.length} lines excluded from the import</summary><ul>{preview.warnings.map((line, index) => <li key={index}>{line}</li>)}</ul></details>}
     <div className="modal-actions"><Action type="button" variant="secondary" onClick={() => setPreview(null)}>Back to text</Action><Action disabled={busy || !preview.plan.name.trim()} icon={Check}>Save program</Action></div>
   </form>;
@@ -93,41 +104,50 @@ export function ImportPlan({onSave, onClose, busy}) {
   </form>;
 }
 
-export function Workout({draft, sessions, onUpdate, onFinish, onBack, onAdd, onDiscard, busy}) {
-  const done = draft.exercises.flatMap((exercise) => exercise.entries).filter((set) => set.done).length;
-  const all = draft.exercises.filter((item) => !item.skipped).reduce((sum, item) => sum + item.entries.length, 0);
+export function Workout({draft, sessions, onUpdate, onFinish, onRemove, onBack, onAdd, onDiscard, busy}) {
+  const active = draft.exercises.filter((item) => !item.skipped);
+  const previousById = new Map(active.map((item) => [item.id, latestExercise(sessions, item.name)]));
+  const done = active.reduce((count, item) => {
+    const last = previousById.get(item.id);
+    return count + item.entries.filter((set, index) => validSet(set) && enteredSet(set, last?.previous.entries[index], last?.session.unit, draft.unit)).length;
+  }, 0);
+  const all = active.reduce((sum, item) => sum + item.entries.length, 0);
   const [error, setError] = useState({});
   function changeExercise(index, value) {
     onUpdate({...draft, exercises: draft.exercises.map((item, offset) => offset === index ? {...item, ...value} : item)});
   }
-  return <><div className="section-title"><button className="text-link" onClick={onBack}><ArrowLeft size={16}/> Dashboard</button><button className="text-link" onClick={onDiscard} disabled={busy}>Discard draft</button></div><div className="page-head"><div><h1>{draft.name}</h1><p>{done} of {all} sets logged · {draft.unit.toUpperCase()}</p></div><Action onClick={onFinish} icon={Check} disabled={busy || !done}>Finish workout</Action></div>
+  return <><div className="section-title"><button className="text-link" onClick={onBack}><ArrowLeft size={16}/> Dashboard</button><button className="text-link" onClick={onDiscard} disabled={busy}>Discard draft</button></div><div className="page-head"><div><h1>{draft.name}</h1><p>{done} of {all} sets ready to save · {draft.unit.toUpperCase()}</p></div></div>
     <label className="field-label date-field">Workout date<input type="date" value={draft.date} max={dayKey()} onChange={(event) => {if (event.target.value && event.target.value <= dayKey()) onUpdate({...draft, date: event.target.value});}}/></label>
-    <div className="workout-progress" role="progressbar" aria-label="Sets logged" aria-valuenow={done} aria-valuemin={0} aria-valuemax={all || 1}><span style={{width: `${all ? done / all * 100 : 0}%`}}/></div>
+    <PlanNotes lines={draft.notes} label="Session notes and warm-up"/>
+    <div className="workout-progress" role="progressbar" aria-label="Sets ready to save" aria-valuenow={done} aria-valuemin={0} aria-valuemax={all || 1}><span style={{width: `${all ? done / all * 100 : 0}%`}}/></div>
     {draft.exercises.map((item, index) => {
-      const last = latestExercise(sessions, item.name);
+      const last = previousById.get(item.id);
       const target = Number(item.reps.split('–').at(-1));
       const ready = last && last.previous.entries.length >= item.sets && last.previous.entries.slice(0, item.sets).every((set) => set.reps >= target);
       function setEntry(setIndex, next) {
         changeExercise(index, {entries: item.entries.map((set, offset) => offset === setIndex ? {...set, ...next} : set)});
       }
       function mark(set, setIndex) {
-        if (!set.done && (set.weight === '' || !Number.isFinite(Number(set.weight)) || Number(set.weight) < 0 || Number(set.weight) > 10000 || !/^\d{1,3}$/.test(set.reps) || Number(set.reps) < 1)) {
+        if (!set.done && !validSet(set)) {
           setError({...error, [item.id]: 'Enter a weight from 0 to 10,000 and 1 to 999 whole reps. Use 0 for bodyweight.'});
           return;
         }
         setError({...error, [item.id]: ''});
-        setEntry(setIndex, {done: !set.done});
+        setEntry(setIndex, {done: !set.done, edited: false});
       }
-      return <section className={`panel workout-card ${item.skipped ? 'skipped' : ''}`} key={item.id}><div className="section-title"><div className="exercise-title"><span className="tile"><Dumbbell size={18}/></span><div><h2>{item.name}</h2><span className="muted">{item.skipped ? 'Skipped this session' : `${item.sets} sets · ${item.reps} target reps`}</span></div></div><Action variant="secondary" icon={item.skipped ? null : SkipForward} disabled={busy || (!item.skipped && item.entries.some((set) => set.done))} onClick={() => changeExercise(index, {skipped: !item.skipped})}>{item.skipped ? 'Undo skip' : 'Skip'}</Action></div>
-      {!item.skipped && <><div className="set-grid set-head"><span>Set</span><span>Previous</span><span>{draft.unit.toUpperCase()}</span><span>Reps</span><span>Log</span></div>{item.entries.map((set, setIndex) => {
+      return <section className={`panel workout-card ${item.skipped ? 'skipped' : ''}`} key={item.id}>
+      <div className="section-title workout-card-head"><div className="exercise-title"><span className="tile"><Dumbbell size={18}/></span><div><h2>{item.name}</h2><span className="muted">{item.skipped ? 'Skipped this session' : `${setTargetText(item)} sets · ${repTargetText(item)} target reps`}</span></div></div>
+      <div className="exercise-actions"><Action variant="secondary" icon={item.skipped ? null : SkipForward} disabled={busy || (!item.skipped && item.entries.some((set) => set.done))} onClick={() => changeExercise(index, {skipped: !item.skipped})}>{item.skipped ? 'Undo skip' : 'Skip'}</Action><Action variant="secondary" icon={Trash2} aria-label={`Remove ${item.name}`} disabled={busy} onClick={() => onRemove(item)}>Remove</Action></div></div>
+      {!item.skipped && item.notes && <p className="exercise-note">{item.notes}</p>}
+      {!item.skipped && <><div className="set-grid set-head"><span>Set</span><span>Previous</span><span>{draft.unit.toUpperCase()}</span><span>Reps{item.repSide ? `/${item.repSide}` : ''}</span><span>Log</span></div>{item.entries.map((set, setIndex) => {
         const previous = last?.previous.entries[setIndex];
-        return <div className={`set-grid set-row ${set.done ? 'logged' : ''}`} key={set.id}><span>{setIndex + 1}</span><span className="muted">{previous ? `${format(displayWeight(setKg(previous, last.session.unit), draft.unit))} × ${previous.reps}` : '—'}</span><input aria-label={`${item.name} set ${setIndex + 1} weight`} type="number" inputMode="decimal" min="0" max="10000" step="any" value={set.weight} disabled={set.done || busy} onChange={(event) => setEntry(setIndex, {weight: event.target.value})}/><input aria-label={`${item.name} set ${setIndex + 1} reps`} type="number" inputMode="numeric" min="1" max="999" value={set.reps} disabled={set.done || busy} onChange={(event) => setEntry(setIndex, {reps: event.target.value})}/><button className="set-check" aria-label={`${set.done ? 'Undo' : 'Log'} ${item.name} set ${setIndex + 1}`} aria-pressed={set.done} disabled={busy} onClick={() => mark(set, setIndex)}><Check size={18}/></button></div>;
+        return <div className={`set-grid set-row ${set.done ? 'logged' : ''}`} key={set.id}><span>{setIndex + 1}</span><span className="muted">{previous ? `${format(displayWeight(setKg(previous, last.session.unit), draft.unit))} × ${previous.reps}` : '—'}</span><input aria-label={`${item.name} set ${setIndex + 1} weight`} type="number" inputMode="decimal" min="0" max="10000" step="any" value={set.weight} disabled={set.done || busy} onChange={(event) => setEntry(setIndex, {weight: event.target.value, edited: true})}/><input aria-label={`${item.name} set ${setIndex + 1} reps`} type="number" inputMode="numeric" min="1" max="999" value={set.reps} disabled={set.done || busy} onChange={(event) => setEntry(setIndex, {reps: event.target.value, edited: true})}/><button className="set-check" aria-label={`${set.done ? 'Undo' : 'Log'} ${item.name} set ${setIndex + 1}`} aria-pressed={set.done} disabled={busy} onClick={() => mark(set, setIndex)}><Check size={18}/></button></div>;
       })}{error[item.id] && <p className="error" role="alert">{error[item.id]}</p>}
       <div className="section-title set-footer"><button className="text-link" disabled={busy || item.entries.length >= 50} onClick={() => changeExercise(index, {entries: [...item.entries, {id: uid(), weight: '', reps: '', done: false}]})}><Plus size={15}/> Add set</button>{ready && <span className="progression"><TrendingUp size={15}/> You hit your rep target last time. Consider a weight increase.</span>}</div></>}
       </section>;
     })}
     {!draft.exercises.length && <section className="panel"><Empty title="Add your first exercise" text="Build your workout as you go."/></section>}
-    <Action variant="secondary" icon={Plus} onClick={onAdd} disabled={busy} className="add-exercise">Add exercise</Action>
+    <div className="panel workout-actions"><Action variant="secondary" icon={Plus} onClick={onAdd} disabled={busy}>Add exercise</Action><Action onClick={onFinish} icon={Check} disabled={busy}>{busy ? 'Saving workout…' : 'Finish workout'}</Action></div>
   </>;
 }
 

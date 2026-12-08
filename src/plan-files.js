@@ -13,8 +13,8 @@ async function fromWord(file) {
 }
 
 async function fromPdf(file) {
-  const [{getDocument, GlobalWorkerOptions}, {default: workerUrl}] = await Promise.all([
-    import('pdfjs-dist'), import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+  const [{getDocument, GlobalWorkerOptions}, {default: workerUrl}, {pdfPlanText}] = await Promise.all([
+    import('pdfjs-dist'), import('pdfjs-dist/build/pdf.worker.min.mjs?url'), import('./pdf-plan-layout'),
   ]);
   GlobalWorkerOptions.workerSrc = workerUrl;
   const task = getDocument({data: await file.arrayBuffer(), isEvalSupported: false});
@@ -25,27 +25,9 @@ async function fromPdf(file) {
     for (let index = 1; index <= document.numPages; index += 1) {
       const page = await document.getPage(index);
       const {items} = await page.getTextContent();
-      const rows = [];
-      for (const item of items) {
-        if (!item.str?.trim()) continue;
-        const x = item.transform[4];
-        const y = item.transform[5];
-        let row = rows.find((row) => Math.abs(row.y - y) < 2.5);
-        if (!row) {row = {y, items: []}; rows.push(row);}
-        row.items.push({x, end: x + item.width, text: item.str.trim()});
-      }
-      pages.push(rows.sort((a, b) => b.y - a.y).map((row) => {
-        const cells = [];
-        let end = -1000;
-        for (const item of row.items.sort((a, b) => a.x - b.x)) {
-          if (item.x - end > 18) cells.push(item.text);
-          else cells[cells.length - 1] += ` ${item.text}`;
-          end = item.end;
-        }
-        return cells.length >= 3 && /^\d/.test(cells[1]) ? `| ${cells.join(' | ')} |` : cells.join(' ');
-      }).join('\n'));
+      pages.push({items, height: page.getViewport({scale: 1}).height});
     }
-    return pages.join('\n');
+    return pdfPlanText(pages);
   } finally { await task.destroy(); }
 }
 

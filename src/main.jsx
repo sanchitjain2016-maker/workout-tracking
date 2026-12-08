@@ -2,7 +2,7 @@ import React, {useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Activity, ArrowUpRight, CalendarDays, ChevronDown, ClipboardList, Dumbbell, History, LayoutGrid, LogOut, Plus, UserRound, UserRoundPlus} from 'lucide-react';
 import {Action, CloseButton, Dashboard, HistoryView, ImportPlan, Program, ProgressView, SessionDetail, Workout} from './views';
-import {byRecent, dayKey, makeExercise, uid} from './training';
+import {byRecent, dayKey, enteredSet, latestExercise, makeExercise, prepareWorkout, uid} from './training';
 import {themes} from './themes';
 import {clientFor, cloudReady, discardDraft, finishLocal, finishRemote, forgetAccount, getRecords, localRecords, pendingAccount, putRemote, read, recordFor, rememberAccount, rememberPending, saveLocal, savedAccounts, selectedAccount, selectAccount, write} from './storage';
 import './styles.css';
@@ -189,13 +189,14 @@ function TrainingApp({user, client, onAccount}) {
     } catch {setStatus({text: 'This browser could not save your draft. Check available storage.'}); return;}
     queue.current = queue.current.catch(() => {}).then(() => putRemote(client, userId, record));
     queue.current.catch(() => setStatus({text: 'Your draft is saved on this device. Cloud sync will retry on the next change.'}));
+    return true;
   }
 
   function start(day) {
     if (draft) {setModal(null); go('Workout'); return;}
     const name = day.name.trim();
     if (!name) return;
-    updateDraft({id: uid(), name, date: dayKey(), unit, exercises: day.exercises.map((spec) => makeExercise(spec, sessions, unit))});
+    if (!updateDraft({id: uid(), name, date: dayKey(), unit, notes: day.notes, exercises: day.exercises.map((spec) => makeExercise(spec, sessions, unit))})) return;
     setModal(null);
     go('Workout');
   }
@@ -220,11 +221,12 @@ function TrainingApp({user, client, onAccount}) {
   }
 
   async function finish() {
-    const exercises = draft.exercises.flatMap((item) => {
-      const entries = item.skipped ? [] : item.entries.filter((set) => set.done).map((set) => ({id: set.id, weight: Number(set.weight), reps: Number(set.reps)}));
-      return entries.length || item.skipped ? [{...item, entries}] : [];
-    });
-    if (!exercises.some((item) => item.entries.length)) return;
+    const {exercises, invalid} = prepareWorkout(draft, sessions);
+    if (invalid || !exercises.some((item) => item.entries.length)) {
+      setStatus({text: invalid ? `${invalid.name}, set ${invalid.set}: enter a valid weight and whole reps, or clear both fields.` : 'Enter weight and reps for at least one set. Use 0 for bodyweight. Tap a checkmark to reuse a prefilled set.'});
+      window.scrollTo(0, 0);
+      return;
+    }
     const record = recordFor('session', {...draft, exercises, finishedAt: new Date().toISOString()});
     setBusy(true);
     try {
@@ -234,8 +236,22 @@ function TrainingApp({user, client, onAccount}) {
       setRecords((all) => {const next = {...all, [record.id]: record}; delete next['active-draft']; return next;});
       go('History');
       setStatus({text: 'Workout saved.', positive: true});
-    } catch (error) {setStatus({text: error.message || 'Could not finish your workout. Your draft is still available.'});}
+    } catch {setStatus({text: 'Could not save your workout. Your draft is still available. Try Finish workout again.'}); window.scrollTo(0, 0);}
     finally {setBusy(false);}
+  }
+
+  function removeExercise(id) {
+    if (updateDraft({...draft, exercises: draft.exercises.filter((item) => item.id !== id)})) {
+      close();
+      setStatus(null);
+    }
+  }
+
+  function requestRemove(item) {
+    const last = latestExercise(sessions, item.name);
+    if (item.entries.some((set, index) => enteredSet(set, last?.previous.entries[index], last?.session.unit, draft.unit))) {
+      setModal({type: 'remove-exercise', item});
+    } else removeExercise(item.id);
   }
 
   async function discard() {
@@ -262,11 +278,12 @@ function TrainingApp({user, client, onAccount}) {
       {loading ? <p className="notice">Loading your training history…</p> : <>
         {page === 'Dashboard' && <Dashboard {...{sessions, plans, draft, unit, onImport, onOpen}} character={themes[theme]} onNew={newWorkout} onPage={go}/>}
         {page === 'Program' && <Program plans={plans} onImport={onImport} onStart={start}/>}
-        {page === 'Workout' && draft && <Workout key={draft.id} {...{draft, sessions, busy}} onUpdate={updateDraft} onFinish={finish} onBack={() => go('Dashboard')} onAdd={() => setModal({type: 'exercise'})} onDiscard={() => setModal({type: 'discard'})}/>}
+        {page === 'Workout' && draft && <Workout key={draft.id} {...{draft, sessions, busy}} onUpdate={updateDraft} onFinish={finish} onRemove={requestRemove} onBack={() => go('Dashboard')} onAdd={() => setModal({type: 'exercise'})} onDiscard={() => setModal({type: 'discard'})}/>}
         {page === 'History' && <HistoryView {...{sessions, unit, onOpen}} onNew={newWorkout}/>}
         {page === 'Progress' && <ProgressView {...{sessions, unit}}/>}
       </>}
     </main></div>
+    {modal?.type === 'remove-exercise' && <Dialog title="Remove exercise?" close={close}><p className="modal-intro">This removes {modal.item.name} and its entered sets from this workout.</p><div className="modal-actions"><Action variant="secondary" onClick={close}>Keep exercise</Action><Action onClick={() => removeExercise(modal.item.id)}>Remove exercise</Action></div></Dialog>}
     {modal?.type === 'discard' && <Dialog title="Discard this workout?" close={close}><p className="modal-intro">The active draft and any sets logged in it will be deleted.</p>{status?.inDialog && <p className="error" role="alert">{status.text}</p>}<div className="modal-actions"><Action variant="secondary" onClick={close} disabled={busy}>Keep workout</Action><Action onClick={discard} disabled={busy}>Discard workout</Action></div></Dialog>}
     {modal?.type === 'theme' && <Dialog title="Character theme" close={close}><p className="modal-intro">Choose a gender preset for this workspace. You can switch it anytime.</p><div className="theme-options">{Object.entries(themes).map(([id, option]) => <div className="theme-option" key={id}><button aria-pressed={theme === id} onClick={() => {setTheme(id); write(themeKey, id); close();}}><div className="theme-portrait"><img src={option.image} alt="" referrerPolicy="no-referrer"/></div><strong>{option.character}</strong><span>{option.gender}{theme === id ? ' · Active' : ''}</span></button><a href={option.source} target="_blank" rel="noreferrer">Pinterest <ArrowUpRight size={13}/></a></div>)}</div></Dialog>}
     {modal?.type === 'start' && <Dialog title="Start a workout" close={close}><form onSubmit={(event) => {event.preventDefault(); start({name: new FormData(event.currentTarget).get('name'), exercises: []});}}><label className="field-label">Workout name<input name="name" defaultValue="Strength workout" maxLength={80} required/></label><div className="modal-actions"><Action type="button" variant="secondary" icon={ClipboardList} onClick={() => {close(); go('Program');}}>Use a program</Action><Action icon={Dumbbell}>Start workout</Action></div></form></Dialog>}
