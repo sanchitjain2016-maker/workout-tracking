@@ -2,6 +2,7 @@ import React, {useEffect, useState} from 'react';
 import {Activity, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, CalendarDays, Check, ChevronDown, ClipboardList, Copy, Dumbbell, History, Pencil, Plus, SkipForward, Target, Trash2, TrendingUp, Upload, X} from 'lucide-react';
 import {byRecent, dayKey, displayWeight, enteredSet, example, format, importPrompt, latestExercise, liftHistory, logVolume, matchingPlan, nameKey, parsePlan, readableDate, repTargetText, setKg, setTargetText, uid, validSet} from './training';
 import {fileTypes, readPlanFile} from './plan-files';
+import {RestTimer} from './RestTimer';
 
 export function Action({children, icon: Icon, variant = 'primary', className = '', ...props}) {
   return <button className={`button ${variant} ${className}`} {...props}>{Icon && <Icon size={17} aria-hidden="true"/>}{children}</button>;
@@ -125,7 +126,7 @@ export function ImportPlan({plans, onSave, onUseExisting, onClose, busy}) {
   </form>;
 }
 
-export function Workout({draft, sessions, onUpdate, onFinish, onRemove, onBack, onAdd, onDiscard, busy}) {
+export function Workout({draft, sessions, onUpdate, onFinish, onRemove, onBack, onAdd, onDiscard, restSeconds, onRestDuration, busy}) {
   const active = draft.exercises.filter((item) => !item.skipped);
   const previousById = new Map(active.map((item) => [item.id, latestExercise(sessions, item.name)]));
   const done = active.reduce((count, item) => {
@@ -134,8 +135,8 @@ export function Workout({draft, sessions, onUpdate, onFinish, onRemove, onBack, 
   }, 0);
   const all = active.reduce((sum, item) => sum + item.entries.length, 0);
   const [error, setError] = useState({});
-  function changeExercise(index, value) {
-    onUpdate({...draft, exercises: draft.exercises.map((item, offset) => offset === index ? {...item, ...value} : item)});
+  function changeExercise(index, value, rest = draft.rest) {
+    onUpdate({...draft, rest, exercises: draft.exercises.map((item, offset) => offset === index ? {...item, ...value} : item)});
   }
   return <><div className="section-title"><button className="text-link" onClick={onBack}><ArrowLeft size={16}/> Dashboard</button><button className="text-link" onClick={onDiscard} disabled={busy}>Discard draft</button></div><div className="page-head"><div><h1>{draft.name}</h1><p>{done} of {all} sets ready to save · {draft.unit.toUpperCase()}</p></div></div>
     <label className="field-label date-field">Workout date<input type="date" value={draft.date} max={dayKey()} onChange={(event) => {if (event.target.value && event.target.value <= dayKey()) onUpdate({...draft, date: event.target.value});}}/></label>
@@ -145,8 +146,8 @@ export function Workout({draft, sessions, onUpdate, onFinish, onRemove, onBack, 
       const last = previousById.get(item.id);
       const target = Number(item.reps.split('–').at(-1));
       const ready = last && last.previous.entries.length >= item.sets && last.previous.entries.slice(0, item.sets).every((set) => set.reps >= target);
-      function setEntry(setIndex, next) {
-        changeExercise(index, {entries: item.entries.map((set, offset) => offset === setIndex ? {...set, ...next} : set)});
+      function setEntry(setIndex, next, rest) {
+        changeExercise(index, {entries: item.entries.map((set, offset) => offset === setIndex ? {...set, ...next} : set)}, rest);
       }
       function mark(set, setIndex) {
         if (!set.done && !validSet(set)) {
@@ -154,7 +155,10 @@ export function Workout({draft, sessions, onUpdate, onFinish, onRemove, onBack, 
           return;
         }
         setError({...error, [item.id]: ''});
-        setEntry(setIndex, {done: !set.done, edited: false});
+        const rest = set.done
+          ? (draft.rest?.setId === set.id ? null : draft.rest)
+          : {exerciseId: item.id, setId: set.id, endsAt: Date.now() + restSeconds * 1000};
+        setEntry(setIndex, {done: !set.done, edited: false}, rest);
       }
       return <section className={`panel workout-card ${item.skipped ? 'skipped' : ''}`} key={item.id}>
       <div className="section-title workout-card-head"><div className="exercise-title"><span className="tile"><Dumbbell size={18}/></span><div><h2>{item.name}</h2><span className="muted">{item.skipped ? 'Skipped this session' : `${setTargetText(item)} sets · ${repTargetText(item)} target reps`}</span></div></div>
@@ -168,7 +172,10 @@ export function Workout({draft, sessions, onUpdate, onFinish, onRemove, onBack, 
       </section>;
     })}
     {!draft.exercises.length && <section className="panel"><Empty title="Add your first exercise" text="Build your workout as you go."/></section>}
-    <div className="panel workout-actions"><Action variant="secondary" icon={Plus} onClick={onAdd} disabled={busy}>Add exercise</Action><Action onClick={onFinish} icon={Check} disabled={busy}>{busy ? 'Saving workout…' : 'Finish workout'}</Action></div>
+    <div className="panel workout-actions">
+      <RestTimer rest={draft.rest} seconds={restSeconds} onDuration={onRestDuration} onClear={() => onUpdate({...draft, rest: null})} disabled={busy}/>
+      <div className="workout-buttons"><Action variant="secondary" icon={Plus} onClick={onAdd} disabled={busy}>Add exercise</Action><Action onClick={onFinish} icon={Check} disabled={busy}>{busy ? 'Saving workout…' : 'Finish workout'}</Action></div>
+    </div>
   </>;
 }
 

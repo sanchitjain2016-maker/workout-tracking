@@ -2,6 +2,7 @@ import React, {useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Activity, ArrowUpRight, CalendarDays, ChevronDown, ClipboardList, Dumbbell, History, LayoutGrid, LogOut, Plus, Trash2, UserRoundPlus} from 'lucide-react';
 import {Action, CloseButton, Dashboard, HistoryView, ImportPlan, Program, ProgressView, SessionDetail, Workout} from './views';
+import {defaultRestSeconds, restDurations} from './RestTimer';
 import {byRecent, dayKey, enteredSet, latestExercise, makeExercise, prepareWorkout, uid} from './training';
 import {applyThemeIcon, themeId, themeStorageKey, themes} from './themes';
 import {clientFor, cloudReady, deletePlanRecord, discardDraft, finishLocal, finishRemote, forgetAccount, getRecords, localRecords, pendingAccount, putRemote, read, recordFor, rememberAccount, rememberPending, renamePlanRecord, saveLocal, savedAccounts, selectedAccount, selectAccount, write} from './storage';
@@ -164,8 +165,13 @@ function App() {
 function TrainingApp({user, client, onAccount}) {
   const userId = user?.id;
   const unitKey = `repform.unit.${userId || 'guest'}`;
+  const restKey = `repform.restSeconds.${userId || 'guest'}`;
   const themeKey = themeStorageKey(userId);
   const [unit, setUnit] = useState(() => read(unitKey, 'kg'));
+  const [restSeconds, setRestSeconds] = useState(() => {
+    const saved = read(restKey, defaultRestSeconds);
+    return restDurations.includes(saved) ? saved : defaultRestSeconds;
+  });
   const [theme, setTheme] = useState(() => workspaceTheme(userId, user?.user_metadata?.repform_theme));
   useEffect(() => { applyThemeIcon(themes[theme]); }, [theme]);
   const [page, setPage] = useState('Dashboard');
@@ -288,7 +294,8 @@ function TrainingApp({user, client, onAccount}) {
       window.scrollTo(0, 0);
       return;
     }
-    const record = recordFor('session', {...draft, exercises, finishedAt: new Date().toISOString()});
+    const {rest, ...workout} = draft;
+    const record = recordFor('session', {...workout, exercises, finishedAt: new Date().toISOString()});
     setBusy(true);
     try {
       await queue.current.catch(() => {});
@@ -302,7 +309,8 @@ function TrainingApp({user, client, onAccount}) {
   }
 
   function removeExercise(id) {
-    if (updateDraft({...draft, exercises: draft.exercises.filter((item) => item.id !== id)})) {
+    const rest = draft.rest?.exerciseId === id ? null : draft.rest;
+    if (updateDraft({...draft, rest, exercises: draft.exercises.filter((item) => item.id !== id)})) {
       close();
       setStatus(null);
     }
@@ -339,7 +347,7 @@ function TrainingApp({user, client, onAccount}) {
       {loading ? <p className="notice">Loading your training history…</p> : <>
         {page === 'Dashboard' && <Dashboard {...{sessions, plans, draft, unit, onImport, onOpen}} character={themes[theme]} onNew={newWorkout} onPage={go}/>}
         {page === 'Program' && <Program plans={plans} onImport={onImport} onStart={start} focusId={focusedPlan} onRename={(plan) => showPlanAction('rename-plan', plan)} onDelete={(plan) => showPlanAction('delete-plan', plan)}/>}
-        {page === 'Workout' && draft && <Workout key={draft.id} {...{draft, sessions, busy}} onUpdate={updateDraft} onFinish={finish} onRemove={requestRemove} onBack={() => go('Dashboard')} onAdd={() => setModal({type: 'exercise'})} onDiscard={() => setModal({type: 'discard'})}/>}
+        {page === 'Workout' && draft && <Workout key={draft.id} {...{draft, sessions, busy, restSeconds}} onRestDuration={(seconds) => {write(restKey, seconds); setRestSeconds(seconds);}} onUpdate={updateDraft} onFinish={finish} onRemove={requestRemove} onBack={() => go('Dashboard')} onAdd={() => setModal({type: 'exercise'})} onDiscard={() => setModal({type: 'discard'})}/>}
         {page === 'History' && <HistoryView {...{sessions, unit, onOpen}} onNew={newWorkout}/>}
         {page === 'Progress' && <ProgressView {...{sessions, unit}}/>}
       </>}
