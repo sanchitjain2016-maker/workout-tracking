@@ -23,7 +23,7 @@ export const pendingAccount = () => read(pendingKey, null);
 export const rememberPending = (slot) => write(pendingKey, slot);
 
 export function rememberAccount(slot, user) {
-  write(accountKey, [...savedAccounts().filter((item) => item.slot !== slot), {slot, email: user.email}]);
+  write(accountKey, [...savedAccounts().filter((item) => item.slot !== slot), {slot, email: user.email, userId: user.id, theme: user.user_metadata?.repform_theme}]);
   write(selectedKey, slot);
   rememberPending(null);
 }

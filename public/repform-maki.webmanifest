@@ -1,0 +1,16 @@
+{
+  "id": "/",
+  "name": "Repform Workout Tracker",
+  "short_name": "Repform",
+  "description": "Log workouts and track your strength progress.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#181414",
+  "theme_color": "#181414",
+  "icons": [
+    {"src": "/repform-maki-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "/repform-maki-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "/repform-maki-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}

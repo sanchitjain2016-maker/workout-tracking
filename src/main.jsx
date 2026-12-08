@@ -1,13 +1,18 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Activity, ArrowUpRight, CalendarDays, ChevronDown, ClipboardList, Dumbbell, History, LayoutGrid, LogOut, Plus, UserRound, UserRoundPlus} from 'lucide-react';
+import {Activity, ArrowUpRight, CalendarDays, ChevronDown, ClipboardList, Dumbbell, History, LayoutGrid, LogOut, Plus, UserRoundPlus} from 'lucide-react';
 import {Action, CloseButton, Dashboard, HistoryView, ImportPlan, Program, ProgressView, SessionDetail, Workout} from './views';
 import {byRecent, dayKey, enteredSet, latestExercise, makeExercise, prepareWorkout, uid} from './training';
-import {themes} from './themes';
+import {applyThemeIcon, themeId, themeStorageKey, themes} from './themes';
 import {clientFor, cloudReady, discardDraft, finishLocal, finishRemote, forgetAccount, getRecords, localRecords, pendingAccount, putRemote, read, recordFor, rememberAccount, rememberPending, saveLocal, savedAccounts, selectedAccount, selectAccount, write} from './storage';
 import './styles.css';
 
 const nav = [[LayoutGrid, 'Dashboard'], [ClipboardList, 'Program'], [Activity, 'Progress'], [History, 'History']];
+const workspaceTheme = (userId, fallback) => themeId(read(themeStorageKey(userId), fallback));
+
+function CharacterIcon({theme}) {
+  return <img className="character-icon" src={themes[theme].icon} alt=""/>;
+}
 
 function Dialog({title, close, children}) {
   const modal = useRef(null);
@@ -19,6 +24,7 @@ function AuthForm({onLogin}) {
   const [mode, setMode] = useState('login');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState(null);
+  const [signupTheme, setSignupTheme] = useState(() => workspaceTheme());
   async function submit(event) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -37,16 +43,20 @@ function AuthForm({onLogin}) {
         setStatus({text: 'Check your inbox for a password reset link.'});
         return;
       }
-      const {data, error} = mode === 'create' ? await client.auth.signUp({email, password, options: {emailRedirectTo: redirectTo}}) : await client.auth.signInWithPassword({email, password});
+      const {data, error} = mode === 'create' ? await client.auth.signUp({email, password, options: {emailRedirectTo: redirectTo, data: {repform_theme: signupTheme}}}) : await client.auth.signInWithPassword({email, password});
       if (error) throw error;
       if (data.session) onLogin(slot, data.session.user);
       else setStatus({text: 'Check your inbox to confirm your email and finish signing up.'});
-    } catch (error) { setStatus({error: true, text: error.message}); }
+    } catch (error) {
+      const text = error.code === 'email_address_not_authorized' ? 'This email address cannot receive a verification link yet. Use the email on the Repform owner’s Supabase team.' : error.message;
+      setStatus({error: true, text});
+    }
     finally { setBusy(false); }
   }
   if (!cloudReady) return <p className="notice">Email accounts are unavailable on this deployment. Guest workouts are saved in this browser.</p>;
   return <form onSubmit={submit}><label className="field-label">Email<input name="email" type="email" autoComplete="email" required maxLength={254}/></label>
     {mode !== 'reset' && <label className="field-label">Password<input type="password" name="password" autoComplete={mode === 'create' ? 'new-password' : 'current-password'} minLength={8} maxLength={128} required/></label>}
+    {mode === 'create' && <fieldset className="account-presets" disabled={busy}><legend>Account theme</legend>{Object.entries(themes).map(([id, preset]) => <label key={id}><input type="radio" name="theme" value={id} checked={signupTheme === id} onChange={() => setSignupTheme(id)}/><CharacterIcon theme={id}/><span><strong>{preset.gender}</strong><small>{preset.character}</small></span></label>)}</fieldset>}
     {status && <p role="status" className={status.error ? 'error' : 'notice'}>{status.text}</p>}
     <div className="modal-actions"><button type="button" className="text-link" disabled={busy} onClick={() => {setMode(mode === 'login' ? 'create' : 'login'); setStatus(null);}}>{mode === 'login' ? 'Create an account' : 'Back to sign in'}</button><Action disabled={busy}>{busy ? 'Please wait…' : {login: 'Sign in', create: 'Create account', reset: 'Send reset link'}[mode]}</Action></div>
     {mode === 'login' && <button type="button" className="text-link reset-link" disabled={busy} onClick={() => {setMode('reset'); setStatus(null);}}>Forgot password?</button>}
@@ -141,8 +151,8 @@ function App() {
   if (!ready) return <main className="loading"><img src="/mark.svg" alt=""/> Loading Repform…</main>;
   return <><TrainingApp key={user?.id || 'guest'} user={user} client={user ? client : null} onAccount={() => {setAuthError(''); setModal('accounts');}}/>
     {modal === 'accounts' && <Dialog title="Accounts" close={() => setModal(null)}><p className="modal-intro">Switch between accounts saved on this device.</p>
-      <div className="item-list"><button className="list-item" onClick={() => switchAccount(null)}><span className="tile"><UserRound size={17}/></span><span className="grow"><strong>Guest workspace</strong><small>Saved on this device</small></span>{!user && <span className="accent">Active</span>}</button>
-        {accounts.map((account) => <button className="list-item" key={account.slot} onClick={() => switchAccount(account.slot)}><span className="tile"><UserRound size={17}/></span><span className="grow"><strong>{account.email}</strong></span>{user && slot === account.slot && <span className="accent">Active</span>}</button>)}</div>
+      <div className="item-list"><button className="list-item" onClick={() => switchAccount(null)}><span className="tile"><CharacterIcon theme={workspaceTheme()}/></span><span className="grow"><strong>Guest workspace</strong><small>Saved on this device</small></span>{!user && <span className="accent">Active</span>}</button>
+        {accounts.map((account) => <button className="list-item" key={account.slot} onClick={() => switchAccount(account.slot)}><span className="tile"><CharacterIcon theme={workspaceTheme(account.userId, account.theme)}/></span><span className="grow"><strong>{account.email}</strong></span>{user && slot === account.slot && <span className="accent">Active</span>}</button>)}</div>
       {authError && <p className="error" role="alert">{authError}</p>}
       <div className="modal-actions">{user && <Action variant="secondary" icon={LogOut} onClick={signOut}>Sign out</Action>}<Action icon={UserRoundPlus} onClick={() => setModal('auth')}>{user || accounts.length ? 'Add account' : 'Sign in with email'}</Action></div>
     </Dialog>}
@@ -154,9 +164,10 @@ function App() {
 function TrainingApp({user, client, onAccount}) {
   const userId = user?.id;
   const unitKey = `repform.unit.${userId || 'guest'}`;
-  const themeKey = `repform.theme.${userId || 'guest'}`;
+  const themeKey = themeStorageKey(userId);
   const [unit, setUnit] = useState(() => read(unitKey, 'kg'));
-  const [theme, setTheme] = useState(() => read(themeKey, 'toji') === 'maki' ? 'maki' : 'toji');
+  const [theme, setTheme] = useState(() => workspaceTheme(userId, user?.user_metadata?.repform_theme));
+  useEffect(() => { applyThemeIcon(themes[theme]); }, [theme]);
   const [page, setPage] = useState('Dashboard');
   const [modal, setModal] = useState(null);
   const [records, setRecords] = useState(() => localRecords(userId));
@@ -271,8 +282,8 @@ function TrainingApp({user, client, onAccount}) {
   const onOpen = (session) => setModal({type: 'session', session});
   const accountLabel = user?.email?.split('@')[0] || 'Guest';
   return <div className="shell" data-theme={theme}>
-    <aside className="sidebar"><button className="brand" onClick={() => go('Dashboard')}><img src="/mark.svg" alt=""/><span>repform<span>.</span><small>STRENGTH LOG</small></span></button><nav aria-label="Main navigation">{nav.map(([Icon, label]) => <button key={label} aria-current={page === label ? 'page' : undefined} onClick={() => go(label)}><Icon size={19}/><span>{label}</span></button>)}</nav><button className="side-account" onClick={onAccount}><span className="avatar"><UserRound size={17}/></span><span className="grow"><strong>{accountLabel}</strong><small>{user ? 'Your workspace' : 'Local workspace'}</small></span><ChevronDown size={16}/></button></aside>
-    <div className="main-shell"><header className="topbar"><span className="breadcrumb"><CalendarDays size={16}/> <span>{page === 'Workout' ? 'Active workout' : page}</span></span><button className="mobile-brand brand" onClick={() => go('Dashboard')}><img src="/mark.svg" alt=""/>repform<span>.</span></button><div className="top-actions"><button className="theme-toggle" onClick={() => setModal({type: 'theme'})} aria-label="Change character theme"><span className="status-dot"/>{themes[theme].name}<ChevronDown size={13}/></button><label className="unit-toggle"><span className="sr-only">Weight unit</span><select value={unit} onChange={(event) => {setUnit(event.target.value); write(unitKey, event.target.value);}}><option value="kg">KG</option><option value="lb">LB</option></select></label><button className="avatar top-account" onClick={onAccount} aria-label="Manage accounts"><UserRound size={17}/></button></div></header>
+    <aside className="sidebar"><button className="brand" onClick={() => go('Dashboard')}><CharacterIcon theme={theme}/><span>repform<span>.</span><small>WORKOUT TRACKER</small></span></button><nav aria-label="Main navigation">{nav.map(([Icon, label]) => <button key={label} aria-current={page === label ? 'page' : undefined} onClick={() => go(label)}><Icon size={19}/><span>{label}</span></button>)}</nav><button className="side-account" onClick={onAccount}><span className="avatar"><CharacterIcon theme={theme}/></span><span className="grow"><strong>{accountLabel}</strong><small>{user ? 'Your workspace' : 'Local workspace'}</small></span><ChevronDown size={16}/></button></aside>
+    <div className="main-shell"><header className="topbar"><span className="breadcrumb"><CalendarDays size={16}/> <span>{page === 'Workout' ? 'Active workout' : page}</span></span><button className="mobile-brand brand" onClick={() => go('Dashboard')}><CharacterIcon theme={theme}/>repform<span>.</span></button><div className="top-actions"><button className="theme-toggle" onClick={() => setModal({type: 'theme'})} aria-label="Change character theme"><span className="status-dot"/>{themes[theme].name}<ChevronDown size={13}/></button><label className="unit-toggle"><span className="sr-only">Weight unit</span><select value={unit} onChange={(event) => {setUnit(event.target.value); write(unitKey, event.target.value);}}><option value="kg">KG</option><option value="lb">LB</option></select></label><button className="avatar top-account" onClick={onAccount} aria-label="Manage accounts"><CharacterIcon theme={theme}/></button></div></header>
     <main className="content" id="main">
       {status && !status.inDialog && <div role="status" className={`notice status ${status.positive ? 'positive' : ''}`}><span>{status.text}</span>{status.retry ? <button className="text-link" onClick={() => setReload((count) => count + 1)}>Retry</button> : <button className="text-link" onClick={() => setStatus(null)}>Dismiss</button>}</div>}
       {loading ? <p className="notice">Loading your training history…</p> : <>
